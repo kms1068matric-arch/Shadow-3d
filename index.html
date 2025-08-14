@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>3D Sword Fighter — WebGL (Win7 Compatible)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!--
+    Single-file WebGL game built with Three.js. This revision fixes
+    "THREE is not defined" by:
+      • Adding robust CDN fallbacks (cdnjs ? unpkg ? jsdelivr)
+      • Deferring game start until THREE is available
+      • Providing a PointerLockControls fallback if the example file fails to load
+      • Replacing CapsuleGeometry with a safe fallback on older builds
+      • Adding simple self-tests & clearer error messages
+
+    Controls
+    - Click the screen to lock the mouse (Pointer Lock).
+    - WASD to move, mouse to look around.
+    - Shift to sprint, Space to jump.
+    - Left Click to swing sword (cooldown 600ms).
+    - E to block (reduces damage while held, slows movement).
+
+    Win Condition: Defeat all enemies (3 waves). Lose if your HP reaches 0.
+
+    Windows 7 Tips:
+    - Use Chrome 49+ or Firefox 52 ESR+ where WebGL is available.
+    - Ensure graphics drivers are installed.
+  -->
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; background:#0e0f13; font-family:system-ui,Segoe UI,Roboto,Arial,sans-serif; }
+    #ui {
+      position:fixed; inset:0; pointer-events:none; color:#fff;
+      display:flex; flex-direction:column; align-items:center; justify-content:space-between;
+      padding:16px;
+    }
+    #topbar { width:100%; display:flex; justify-content:space-between; gap:12px; }
+    .panel { background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.1); padding:8px 12px; border-radius:10px; }
+    #crosshair { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:14px; height:14px; }
+    #crosshair:before, #crosshair:after { content:""; position:absolute; left:50%; top:50%; background:#fff; }
+    #crosshair:before { width:2px; height:14px; transform:translate(-50%,-50%); }
+    #crosshair:after { width:14px; height:2px; transform:translate(-50%,-50%); }
+    .bar { width:220px; height:16px; border:1px solid rgba(255,255,255,0.35); border-radius:8px; overflow:hidden; background:rgba(255,255,255,0.06); }
+    .fill { height:100%; background:linear-gradient(90deg,#3bff7a,#23a86b); width:100%; }
+    .red { background:linear-gradient(90deg,#ff5757,#d22626); }
+    .yellow { background:linear-gradient(90deg,#ffe457,#d2b226); }
+    #centerMsg { text-align:center; margin-top:14px; text-shadow:0 2px 12px rgba(0,0,0,0.8); font-weight:600; }
+    #help { opacity:0.85; font-size:14px; }
+    #startOverlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(800px 400px at center, rgba(255,255,255,0.06), rgba(0,0,0,0.75)); color:#fff; }
+    #startBox { text-align:center; padding:24px 28px; border:1px solid rgba(255,255,255,0.2); border-radius:14px; background:rgba(0,0,0,0.4); }
+    #startBtn { pointer-events:auto; cursor:pointer; padding:10px 18px; margin-top:12px; border-radius:12px; border:1px solid rgba(255,255,255,0.3); background:#1a73e8; color:#fff; font-weight:600; }
+    #wave { font-weight:700; }
+    #log { pointer-events:none; font-size:14px; opacity:0.9; }
+  </style>
+</head>
+<body>
+  <div id="startOverlay">
+    <div id="startBox">
+      <h1>3D Sword Fighter</h1>
+      <div id="help" class="panel">
+        <div><strong>Controls</strong>: WASD move • Mouse look • Space jump • Shift sprint • Left Click attack • E block</div>
+      </div>
+      <button id="startBtn">Click to Start</button>
+      <div style="margin-top:10px; font-size:12px; opacity:0.8;">Requires a WebGL-capable browser. Optimized for 720p window size.</div>
+      <div id="errorBox" style="margin-top:10px; font-size:12px; color:#ffb3b3; display:none;"></div>
+    </div>
+  </div>
+
+  <div id="ui">
+    <div id="topbar">
+      <div class="panel">
+        <div>HP</div>
+        <div class="bar"><div id="hpFill" class="fill"></div></div>
+      </div>
+      <div class="panel">
+        <div>Stamina</div>
+        <div class="bar"><div id="stFill" class="fill yellow"></div></div>
+      </div>
+      <div class="panel">Wave: <span id="wave">1</span> / 3 • Enemies left: <span id="enemiesLeft">0</span></div>
+    </div>
+    <div id="crosshair"></div>
+    <div id="centerMsg"></div>
+    <div id="log" class="panel"></div>
+  </div>
+
+  <canvas id="scene"></canvas>
+
+  <!-- Three.js with resilient fallbacks -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r150/three.min.js" crossorigin="anonymous"></script>
+  <script>if(!window.THREE){document.write('<script src="https://unpkg.com/three@0.150.0/build/three.min.js"><\\/script>')}</script>
+  <script>if(!window.THREE){document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"><\\/script>')}</script>
+
+  <!-- PointerLockControls (UMD) with fallbacks -->
+  <script>window.__PLC_SOURCE_OK = false;</script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.150.0/examples/js/controls/PointerLockControls.js" onload="window.__PLC_SOURCE_OK=true;"></script>
+  <script>if(!(window.THREE && THREE.PointerLockControls)) { document.write('<script src="https://unpkg.com/three@0.150.0/examples/js/controls/PointerLockControls.js" onload="window.__PLC_SOURCE_OK=true;"><\\/script>') }</script>
+  <script>if(!(window.THREE && THREE.PointerLockControls)) { document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r150/examples/js/controls/PointerLockControls.min.js" onload="window.__PLC_SOURCE_OK=true;"><\\/script>') }</script>
+
+  <script>
+  (() => {
+    // ---------- tiny test harness ("test cases") ----------
+    function logline(msg){ const el = document.getElementById('log'); el.textContent = msg; }
+    function showError(html){ const box=document.getElementById('errorBox'); box.style.display='block'; box.innerHTML = html; }
+    function assert(cond, label){ if(!cond){ throw new Error('Self-test failed: '+label); } }
+
+    // Delay game start until dependencies are present
+    function when(cond, cb, tries=120){
+      if(cond()) return cb();
+      if(tries<=0){ showError('Timed out waiting for dependencies. If you are offline, please connect to the internet so the Three.js library can load.'); return; }
+      setTimeout(()=>when(cond, cb, tries-1), 100);
+    }
+
+    // Minimal Pointer Lock Controls fallback (if examples file fails to load)
+    function SimplePointerLockControls(camera, dom){
+      const scope = this; let isLocked=false; let yaw=0, pitch=0; const PI_2=Math.PI/2;
+      function onMouseMove(e){ if(!isLocked) return; yaw -= e.movementX*0.002; pitch -= e.movementY*0.002; pitch=Math.max(-PI_2, Math.min(PI_2, pitch)); camera.rotation.set(pitch, yaw, 0, 'ZYX'); }
+      function onPointerlockChange(){ isLocked = (document.pointerLockElement===dom); scope.dispatchEvent({ type: isLocked?'lock':'unlock' }); }
+      this.lock = () => dom.requestPointerLock();
+      this.unlock = () => document.exitPointerLock();
+      this.addEventListener = (t,fn)=>{ (scope._e||(scope._e={}))[t]=fn; };
+      this.dispatchEvent = (ev)=>{ const fn=scope._e&&scope._e[ev.type]; if(fn) fn(ev); };
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('pointerlockchange', onPointerlockChange);
+    }
+
+    function startGame(){
+      // ---------- self-tests ----------
+      try{
+        assert(!!window.THREE, 'THREE global available');
+        const cvs=document.createElement('canvas');
+        const gl=cvs.getContext('webgl')||cvs.getContext('experimental-webgl');
+        assert(!!gl, 'WebGL context obtainable');
+        assert(typeof THREE.WebGLRenderer==='function', 'THREE.WebGLRenderer present');
+      }catch(err){ showError(err.message + '<br/>Try a newer browser (Chrome/Firefox) or enable WebGL.'); return; }
+
+      const canvas = document.getElementById('scene');
+      const hpFill = document.getElementById('hpFill');
+      const stFill = document.getElementById('stFill');
+      const waveEl = document.getElementById('wave');
+      const enemiesLeftEl = document.getElementById('enemiesLeft');
+      const startOverlay = document.getElementById('startOverlay');
+      const startBtn = document.getElementById('startBtn');
+      const centerMsg = document.getElementById('centerMsg');
+      const logEl = document.getElementById('log');
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0e0f13);
+
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 1.5));
+      function onResize(){
+        const w = window.innerWidth, h = window.innerHeight;
+        renderer.setSize(w, h);
+        camera.aspect = w/h; camera.updateProjectionMatrix();
+      }
+
+      const camera = new THREE.PerspectiveCamera(75, 16/9, 0.1, 1000);
+      camera.position.set(0, 1.6, 5);
+
+      // Lights
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x202030, 1.0);
+      scene.add(hemi);
+      const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+      dir.position.set(3, 6, 2);
+      dir.castShadow = true;
+      scene.add(dir);
+
+      // Floor (arena)
+      const floorGeo = new THREE.CircleGeometry(30, 64);
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x283044, metalness:0.05, roughness:0.9 });
+      const floor = new THREE.Mesh(floorGeo, floorMat);
+      floor.rotation.x = -Math.PI/2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // Low poly pillars around arena
+      const pillarGeo = new THREE.CylinderGeometry(0.6, 0.7, 4, 8);
+      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x394a6d, metalness:0.1, roughness:0.8 });
+      for(let i=0;i<12;i++){
+        const a = i/12*Math.PI*2;
+        const p = new THREE.Mesh(pillarGeo, pillarMat);
+        p.position.set(Math.cos(a)*26, 2, Math.sin(a)*26);
+        p.castShadow = true; p.receiveShadow = true;
+        scene.add(p);
+      }
+
+      // Player
+      const player = {
+        obj: new THREE.Object3D(),
+        speed: 6, sprint: 9, jump: 6, onGround: true,
+        vel: new THREE.Vector3(),
+        hp: 100, maxHp:100,
+        stamina: 100, maxSt:100,
+        blocking:false, lastAttack:0, attackCooldown:600,
+      };
+      scene.add(player.obj);
+
+      // Camera holder for head height
+      const head = new THREE.Object3D();
+      head.position.y = 1.6;
+      player.obj.add(head);
+      head.add(camera);
+
+      // Sword (simple box as placeholder)
+      const swordGeo = new THREE.BoxGeometry(0.08, 0.08, 1.0);
+      const swordMat = new THREE.MeshStandardMaterial({ color:0xd8d8d8, metalness:0.6, roughness:0.25 });
+      const sword = new THREE.Mesh(swordGeo, swordMat);
+      sword.castShadow = true;
+      sword.position.set(0.4, -0.2, -0.6);
+      sword.rotation.set(-0.1, 0.6, 0.2);
+      camera.add(sword);
+
+      // Enemies
+      const enemies = [];
+      function makeEnemy(x,z, hp=60, speed=2.2){
+        const gBody = (THREE.CapsuleGeometry)
+          ? new THREE.CapsuleGeometry(0.4, 1.0, 8, 16)
+          : new THREE.CylinderGeometry(0.4, 0.4, 2.0, 12);
+        const mBody = new THREE.MeshStandardMaterial({ color:0xbf4040, roughness:0.8 });
+        const body = new THREE.Mesh(gBody, mBody);
+        body.castShadow = true; body.receiveShadow = true;
+        const obj = new THREE.Object3D();
+        obj.add(body);
+        body.position.y = (gBody.parameters && gBody.parameters.height) ? gBody.parameters.height*0.6 : 1.0;
+        obj.position.set(x, 0, z);
+
+        const e = { obj, body, hp, maxHp:hp, speed, lastAttack:0 };
+        enemies.push(e);
+        scene.add(obj);
+        return e;
+      }
+
+      // HUD helpers
+      function setHP(val){ hpFill.style.width = Math.max(0, Math.min(100, val)) + '%'; }
+      function setST(val){ stFill.style.width = Math.max(0, Math.min(100, val)) + '%'; }
+
+      // Controls (Pointer Lock + WASD)
+      const controls = (window.THREE && THREE.PointerLockControls)
+        ? new THREE.PointerLockControls(camera, document.body)
+        : new SimplePointerLockControls(camera, document.body);
+      let keys = {};
+      document.addEventListener('keydown', (e)=>{ keys[e.code]=true; if(e.code==='KeyE') player.blocking=true; });
+      document.addEventListener('keyup', (e)=>{ keys[e.code]=false; if(e.code==='KeyE') player.blocking=false; });
+
+      // Mouse attack
+      document.addEventListener('mousedown', ()=>{
+        if(document.pointerLockElement!==document.body) return;
+        tryAttack();
+      });
+
+      // Start button
+      const startOverlayEl = startOverlay; const startBtnEl = startBtn;
+      startBtnEl.addEventListener('click', ()=>{ startOverlayEl.style.display='none'; controls.lock(); });
+      controls.addEventListener('lock', ()=>{ /* no-op */ });
+      controls.addEventListener('unlock', ()=>{ startOverlayEl.style.display='flex'; });
+
+      // Waves spawn
+      let wave = 1;
+      function spawnWave(n){
+        enemies.length = 0;
+        for(let i=0;i<n;i++){
+          const r = 12 + Math.random()*10;
+          const a = Math.random()*Math.PI*2;
+          makeEnemy(Math.cos(a)*r, Math.sin(a)*r, 60+10*wave, 2.2+0.15*wave);
+        }
+        enemiesLeftEl.textContent = enemies.length;
+        waveEl.textContent = wave;
+        centerMsg.textContent = `Wave ${wave}`;
+        setTimeout(()=> centerMsg.textContent='', 1500);
+      }
+
+      // Simple physics params
+      const GRAV = 16;
+      const FRICTION = 8;
+      const JUMP_COOLDOWN = 300;
+      let lastJump = 0;
+
+      // Utility
+      function clamp(x,a,b){ return Math.max(a, Math.min(b, x)); }
+      function now(){ return performance.now(); }
+
+      // Attack logic
+      function tryAttack(){
+        const t = now();
+        if(t - player.lastAttack < player.attackCooldown) return;
+        if(player.stamina < 12) return;
+        player.lastAttack = t;
+        player.stamina -= 12; setST(player.stamina);
+
+        // Quick sword swing animation
+        const swing = { t0:t, dur:260 };
+        function anim(){
+          const dt = now()-swing.t0; const k = clamp(dt/swing.dur, 0, 1);
+          sword.rotation.y = 0.6 + Math.sin(k*Math.PI) * 1.2;
+          sword.position.x = 0.4 + Math.sin(k*Math.PI) * 0.2;
+          if(k<1) requestAnimationFrame(anim);
+        }
+        requestAnimationFrame(anim);
+
+        // Hit detection: forward arc
+        const dirVec = new THREE.Vector3();
+        camera.getWorldDirection(dirVec);
+        const origin = camera.position.clone();
+        let hits = 0;
+        enemies.forEach(e=>{
+          const toE = e.obj.position.clone().sub(origin);
+          const dist = toE.length();
+          if(dist<2.5){
+            const angle = toE.normalize().dot(dirVec);
+            if(angle>0.6){ // roughly ~53° cone
+              const dmg = 20 + Math.random()*10;
+              e.hp -= dmg;
+              hits++;
+              floatingText(e.obj.position.clone().add(new THREE.Vector3(0,2.2,0)), `-${dmg|0}`);
+            }
+          }
+        });
+        if(hits===0) floatingText(camera.position.clone().add(new THREE.Vector3(0,0,-1)), 'Miss');
+      }
+
+      // Damage to player
+      function hurtPlayer(dmg){
+        if(player.blocking){ dmg *= 0.35; }
+        player.hp -= dmg; player.hp = Math.max(0, player.hp);
+        setHP(player.hp/player.maxHp*100);
+        if(player.hp<=0){ gameOver(false); }
+      }
+
+      // Simple floating text
+      const sprites = [];
+      function floatingText(pos, text){
+        const canvas = document.createElement('canvas');
+        canvas.width = 256; canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = 'rgba(0,0,0,0)'; ctx.fillRect(0,0,256,128);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 48px Arial'; ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 6; ctx.strokeText(text, 128, 64);
+        ctx.fillText(text,128,64);
+        const tex = new THREE.CanvasTexture(canvas);
+        const mat = new THREE.SpriteMaterial({ map:tex, transparent:true });
+        const spr = new THREE.Sprite(mat);
+        spr.position.copy(pos); spr.scale.set(2,1,1);
+        scene.add(spr);
+        sprites.push({ spr, t0:now() });
+      }
+
+      // Game state
+      let running = true;
+      let wavesTotal = 3;
+
+      function gameOver(win){
+        running = false;
+        centerMsg.innerHTML = win ? '<span style="color:#66ff99">You Win!</span>' : '<span style="color:#ff6666">You Died</span>';
+        setTimeout(()=>{ startOverlay.style.display='flex'; startBtn.textContent='Restart'; }, 1200);
+      }
+
+      // Main update loop
+      let last = performance.now();
+      function update(){
+        const t = performance.now();
+        const dt = Math.min(0.05, (t-last)/1000);
+        last = t;
+
+        // Stamina regen
+        if(player.stamina < player.maxSt){
+          let regen = 12 * dt; if(keys['ShiftLeft']) regen *= 0.3; if(player.blocking) regen *= 0.3;
+          player.stamina = clamp(player.stamina + regen, 0, player.maxSt);
+          setST(player.stamina/player.maxSt*100);
+        }
+
+        // Movement input
+        const forward = new THREE.Vector3();
+        camera.getWorldDirection(forward); forward.y=0; forward.normalize();
+        const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0,1,0)).negate();
+        let move = new THREE.Vector3();
+        if(keys['KeyW']) move.add(forward);
+        if(keys['KeyS']) move.add(forward.clone().negate());
+        if(keys['KeyA']) move.add(right.clone().negate());
+        if(keys['KeyD']) move.add(right);
+        if(move.length()>0) move.normalize();
+
+        // Speed & stamina costs
+        let spd = player.speed;
+        if(keys['ShiftLeft'] && player.stamina>0 && move.length()>0){ spd = player.sprint; player.stamina = Math.max(0, player.stamina - 18*dt); setST(player.stamina/player.maxSt*100); }
+        if(player.blocking) spd *= 0.5;
+        player.vel.x += move.x * spd * dt * 6;
+        player.vel.z += move.z * spd * dt * 6;
+
+        // Jump
+        if(keys['Space'] && player.onGround && (t-lastJump)>JUMP_COOLDOWN){
+          player.vel.y = player.jump; player.onGround = false; lastJump = t;
+        }
+
+        // Gravity & friction
+        player.vel.y -= 16 * dt; // GRAV
+        player.vel.x -= player.vel.x * Math.min(1, 8*dt); // FRICTION
+        player.vel.z -= player.vel.z * Math.min(1, 8*dt);
+
+        // Integrate position (simple arena bounds)
+        player.obj.position.addScaledVector(player.vel, dt);
+        if(player.obj.position.length()>28){ player.obj.position.setLength(28); }
+
+        // Ground check
+        if(player.obj.position.y<=0){ player.obj.position.y=0; player.vel.y=0; player.onGround=true; }
+
+        // Enemies AI
+        for(let i=enemies.length-1;i>=0;i--){
+          const e = enemies[i];
+          if(e.hp<=0){
+            floatingText(e.obj.position.clone().add(new THREE.Vector3(0,2.2,0)), 'KO');
+            scene.remove(e.obj); enemies.splice(i,1);
+            enemiesLeftEl.textContent = enemies.length;
+            continue;
+          }
+          // move toward player
+          const dir = player.obj.position.clone().sub(e.obj.position); dir.y=0;
+          const dist = dir.length();
+          if(dist>0.001){ dir.normalize(); e.obj.position.addScaledVector(dir, e.speed*dt); }
+          // attack if close
+          if(dist<1.8){
+            const atkCd = 900 + Math.random()*400;
+            if(t - e.lastAttack > atkCd){
+              e.lastAttack = t;
+              const dmg = (player.blocking? 6: 14) + Math.random()*6;
+              hurtPlayer(dmg);
+              screenShake(0.2);
+            }
+          }
+        }
+
+        // Waves progression
+        if(enemies.length===0 && running){
+          if(wave < wavesTotal){ wave++; spawnWave(2 + wave); } else { gameOver(true); }
+        }
+
+        // Sprites fade
+        for(let i=sprites.length-1;i>=0;i--){
+          const s = sprites[i];
+          const k = (now()-s.t0)/850; s.spr.position.y += 0.5 * dt; s.spr.material.opacity = 1 - k;
+          if(k>=1){ scene.remove(s.spr); sprites.splice(i,1); }
+        }
+
+        renderer.render(scene, camera);
+        if(running) requestAnimationFrame(update);
+      }
+
+      // Simple screen shake effect
+      let shakeEnd = 0; let shakeIntensity = 0;
+      function screenShake(intensity=0.2, duration=200){ shakeEnd = performance.now() + duration; shakeIntensity = intensity; }
+      const origRender = renderer.render.bind(renderer);
+      renderer.render = function(scene_, camera_){
+        const t = performance.now();
+        const ox = camera_.position.x, oy = camera_.position.y, oz = camera_.position.z;
+        if(t < shakeEnd){ const f = (shakeEnd - t)/200; camera_.position.x = ox + (Math.random()-0.5) * shakeIntensity * f; camera_.position.y = oy + (Math.random()-0.5) * shakeIntensity * f; }
+        origRender(scene_, camera_);
+        camera_.position.set(ox,oy,oz);
+      }
+
+      // Init
+      onResize();
+      window.addEventListener('resize', onResize);
+
+      // Begin game state
+      spawnWave(3);
+      setHP(100); setST(100);
+
+      // Only start render loop after pointer lock (start button clicked)
+      controls.addEventListener('lock', ()=>{ if(!running){ running=true; player.hp=100; player.stamina=100; setHP(100); setST(100); wave=1; spawnWave(3); } last = performance.now(); requestAnimationFrame(update); });
+
+      // Final self-tests (report in log)
+      try{
+        assert(typeof controls.lock==='function', 'controls.lock exists');
+        assert(typeof renderer.render==='function', 'renderer.render exists');
+        logline('Self-tests passed. Ready.');
+      }catch(err){ showError(err.message); }
+    }
+
+    // Kick off once THREE is available
+    window.addEventListener('load', () => {
+      when(()=> !!window.THREE, startGame);
+    });
+  })();
+  </script>
+</body>
+</html>
